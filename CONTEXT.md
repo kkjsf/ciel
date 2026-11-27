@@ -55,6 +55,7 @@ ouvertes de Météo-France (Licence Ouverte Etalab) et de l'ECMWF (CC BY 4.0).
 | Horizon | Modèle | Id Open-Meteo |
 |---|---|---|
 | maintenant, 2 prochaines heures (v11) | AROME au quart d'heure **recalculé chaque heure** (température actuelle, pluie des 2 h) ; repli sur le quart d'heure du run AROME complet | `meteofrance_arome_france_hd_15min` (requête à part `now`) |
+| pluie heure par heure et risque de pluie (v12) | mélange AROME 1,5 et 2,5 km sur 9 points (~5 km), ARPEGE, ECMWF ; risque calibré sur 59 stations | requête à part `nb` (9 coordonnées, `precipitation`) + forecast |
 | 0 à ~J+2 | AROME 1,5 km (Météo-France) | `meteofrance_arome_france_hd` |
 | idem, pictogramme et nébulosité | AROME 2,5 km (le HD ne fournit ni `weather_code` ni `cloud_cover`) | `meteofrance_arome_france0025` |
 | ~J+2 à ~J+4,5 | ARPEGE Europe 11 km (Météo-France) | `meteofrance_arpege_europe` |
@@ -81,7 +82,7 @@ scénario tracé heure par heure) ; le pictogramme du run est corrigé s'il cont
 (`farCode`) ; les nuits lointaines n'ont qu'un niveau tiré de la part des scénarios qui gèlent
 (`farFrost` : 50 % gel, 25 % possible, 5 % faible).
 
-Requêtes par chargement : 1 forecast (4 modèles, ~110 Ko), 1 `now` (quart d'heure, v11), 1 ensemble
+Requêtes par chargement : 1 forecast (4 modèles, ~110 Ko), 1 `now` (quart d'heure, v11), 1 `nb` (pluie sur 9 points, v12), 1 ensemble
 (~21 Ko), 1 qualité de l'air, 5 meta.json. Recherche de commune : **API Adresse** (`api-adresse.data.gouv.fr`,
 `type=municipality`) ; commune d'une position GPS : `geo.api.gouv.fr/communes?lat&lon`.
 Soleil et lune calculés sur l'appareil (aucun appel).
@@ -277,7 +278,35 @@ sommets », puis « ou alors utilise l'altitude Wikipédia »). Les deux sont co
   réactiver pour un sommet déjà surveillé) ; pas de points de confiance pour « Auj. » l'après-midi ;
   aides précisant les deux probas de pluie (≥ 0,1 mm par heure, ≥ 1 mm par jour).
 
-**Statut : v10 en ligne** (`b163340`, vérifiée en ligne le 2026-11-03 avec données réelles : un ancien lien Ossau à 2 847 m passe seul à 2 884 m, Petit Pic 2 808 m) (v1 publiée le 2026-11-02) sur **https://kkjsf.github.io/ciel/** (GitHub Pages,
+**v12 (2026-11-27, `9afc923`) : la pluie, plus juste.** Simon : « j'ai l'impression que c'est pas très précis ».
+Vérifié avant de toucher au code (scripts dans le scratchpad de la session, refaisables, cf. « Vérifier la pluie » plus bas) :
+pluie horaire mesurée (`RR1`) de **59 stations Météo-France** (31, 32, 81, 82, 09) du 13/10 au 26/11/2026, contre les
+prévisions passées d'Open-Meteo (`previous-runs-api`, `precipitation` = dernier run, `precipitation_previous_day1` = run de la
+veille), au point de la station et sur 3 x 3 points espacés de 0,045° (~5 km). 63 500 heures, pluie (≥ 0,2 mm) 12 % du temps.
+- **AROME seul au point (ce qu'affichait l'app)** rate plus de la moitié des heures pluvieuses (détection 46 %, biais 0,76) ;
+  en oui / non, il ne vaut guère mieux que la climatologie (gain de Brier sur la climatologie 0,06 au dernier run, **-0,12** pour le run de la
+  veille). AROME 1,5 et 2,5 km font jeu égal ; ECMWF seul détecte plus mais avec plus de fausses alertes.
+- Le voisinage seul (9 points AROME) aide peu ; **c'est le mélange des modèles qui paie**. Pluie retenue = (2 x moyenne AROME
+  1,5 km sur 9 points + 2 x moyenne AROME 2,5 km sur 9 points + ARPEGE + ECMWF) / 6 : cumul du jour, erreur 1,10 -> 0,97 mm
+  (dernier run) et 1,42 -> 1,25 mm (veille), **jours ≥ 1 mm trouvés 93 % au lieu de 86 %** à fausses alertes égales (19 %).
+- **Risque de pluie par heure** (≥ 0,2 mm) : part des « membres » mouillés (9 points AROME 1,5 et 9 points AROME 2,5, poids 9
+  chacun ; ARPEGE et ECMWF, poids 4), arrondie à 1/13, puis **table de calibration** apprise sur ces mesures (`P_CAL`,
+  régression isotone, une table pour les 24 premières heures, une plus prudente au-delà). gain de Brier 0,35 (dernier run) et 0,24
+  (veille), validé en croisé (apprise sur une moitié des stations, testée sur l'autre). Brut, il était trop sûr de lui (« 90 % »
+  ne pleuvait que 2 fois sur 3). Au-delà d'AROME (vers J+2), le % reste celui des 51 scénarios ECMWF (≥ 0,1 mm), désormais aussi
+  aux heures ARPEGE.
+- Dans l'app : requête `nb` en plus (9 points, `precipitation` d'AROME 1,5 et 2,5 km, 3 jours ; repli au point si elle échoue,
+  la carte Sources le dit), `blendRain` remplace `H.precipitation` et pose `H.pRain`, donc 15 jours, détail du jour, tuile
+  « Pluie sur 24 h » et carte Montagne suivent. Le % s'affiche sous chaque heure dès 10 % (arrondi à 5). Phrase de l'en-tête :
+  « Pluie probable vers 17h » (≥ 50 %), « Risque de pluie vers 12h (35 %) » (≥ 30 %). **Les 2 premières heures** : le quart
+  d'heure d'AROME recalculé chaque heure fait foi pour la phrase, et l'heure par heure prend moitié mélange, moitié ce run
+  (`freshenRain`) : à Brest, l'en-tête disait « pluie jusque vers 13h » sous un « pas de pluie dans les 2 h ». Le pictogramme
+  (AROME 2,5 km au point) est corrigé s'il contredit la pluie retenue (`wetCode`, et `dayCode` si le mélange voit ≥ 1 mm).
+  Tableau des modèles : ligne « Retenu ». Guide, bulle « ? » et Sources réécrits. Explorer inchangé (pas de % dans le passé).
+- Limites : six semaines d'automne dans le Sud-Ouest (pluies de front surtout) ; les orages d'été pourraient demander une autre
+  table. À refaire en été, avec les mêmes scripts.
+
+**Statut : v12 en ligne** (2026-11-27, `9afc923`). Avant : v10 en ligne (`b163340`, vérifiée en ligne le 2026-11-03 avec données réelles : un ancien lien Ossau à 2 847 m passe seul à 2 884 m, Petit Pic 2 808 m) (v1 publiée le 2026-11-02) sur **https://kkjsf.github.io/ciel/** (GitHub Pages,
 branche `main`, racine), dépôt public `git@github.com:kkjsf/ciel.git`, premier commit `782239f`.
 À la mise en ligne de la v1 : tous les fichiers en 200, worker `sw.js?v=1` actif, cache `ciel-v1` à
 côté de ceux de Harmonic Atlas et Chess Analyst (non touchés) ; Open-Meteo répondait alors 503, les
@@ -460,7 +489,22 @@ local (375 px, aucune erreur console), bilan d'octobre confronté aux mesures de
    ≥ 1 mm par jour dans les 15 jours) ; alerte gel calculée sans l'altitude d'un sommet. Liens
    meteofrance.com, vigilance et fiche station vérifiés en 200.
 
+## Vérifier la pluie (méthode de la v12, à refaire en été)
+
+1. Mesures : `https://meteofrance.s3.sbg.io.cloud.ovh.net/data/synchro_ftp/BASE/HOR/H_<dép>_latest-2025-2026.csv.gz`
+   (ouvert, sans CORS, à jour à quelques heures ; `NUM_POSTE;...;AAAAMMJJHH;RR1;...`, heure **UTC**, `RR1` = pluie de l'heure
+   qui finit à HH, même convention qu'Open-Meteo). Garder les stations avec `RR1` sur la période.
+2. Prévisions passées : `previous-runs-api.open-meteo.com/v1/forecast?latitude=a,b,...&longitude=...&timezone=GMT&start_date&end_date
+   &hourly=precipitation,precipitation_previous_day1&models=<un modèle>` (plusieurs points par requête, réponse en tableau).
+   **Lent (~10 s par requête de 9 points sur 45 jours) et compté** : poids = points x (jours / 14), plafond 10 000 par jour et
+   5 000 par heure pour l'IP ; deux processus en parallèle passent.
+3. Scores : détection / fausses alertes / ETS à 0,2 mm, score de Brier contre la climatologie, cumuls journaliers ; calibration
+   par régression isotone, validée sur l'autre moitié des stations. Coller la nouvelle table dans `P_CAL`.
+
 ## Idées pour la suite
+
+- Pluie : refaire la vérification sur un été (orages) ; voisinage aussi pour le quart d'heure (« averse dans le secteur ») ;
+  % de pluie dans l'Explorer pour les jours à venir.
 
 - Réinstaller sur le téléphone une fois Chrome en 157 (cf. Pièges), puis tester l'alerte gel sur un
   vrai Android.
